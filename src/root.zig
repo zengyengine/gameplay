@@ -1,17 +1,26 @@
 //! zengy-gameplay public facade.
 //!
-//! Each module is also exposed as its own Zig module. Algorithms depend only on `std`
-//! and can run without a Zengy `App`. Optional plugins live in `gameplay_plugin`.
+//! Each module is also exposed as its own Zig module. Algorithm modules can run
+//! without a Zengy `App`. Optional plugins live in `gameplay_plugin`.
 
-/// Namespaced gameplay tags, owner claims, and hierarchical queries.
-pub const gameplay_tags = @import("gameplay_tags");
-/// Attributes, timed effects, stacking, and atomic batches.
-pub const gameplay_attributes = @import("gameplay_attributes");
-/// Interaction candidates, ranking, and hold sessions.
-pub const gameplay_interaction = @import("gameplay_interaction");
+/// Actions with lifecycle, progress, dependencies, and conflict policies.
+pub const actions = @import("actions");
+/// Interaction registration, discovery, execution, and cancellation.
+pub const interactions = @import("interactions");
+/// Smart objects with reservable use slots.
+pub const smart_objects = @import("smart_objects");
+/// Game-defined attributes backed by Foundation modifiers.
+pub const attributes = @import("attributes");
+/// Persistent and temporary effects that change attributes.
+pub const effects = @import("effects");
+/// Optional Character and Navigation hooks.
+pub const integrations = @import("integrations");
 
 test {
-    _ = gameplay_tags;
-    _ = gameplay_attributes;
-    _ = gameplay_interaction;
+    _ = actions;
+    _ = interactions;
+    _ = smart_objects;
+    _ = attributes;
+    _ = effects;
+    _ = integrations;
 }

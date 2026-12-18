@@ -1,55 +1,65 @@
 const std = @import("std");
 
+const module_names = [_][]const u8{
+    "actions",
+    "interactions",
+    "smart_objects",
+    "attributes",
+    "effects",
+    "integrations",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const foundation_dep = b.dependency("zengy_foundation", .{ .target = target, .optimize = optimize });
 
-    const gameplay_tags = b.addModule("gameplay_tags", .{
-        .root_source_file = b.path("src/gameplay_tags.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const gameplay_attributes = b.addModule("gameplay_attributes", .{
-        .root_source_file = b.path("src/gameplay_attributes.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const gameplay_interaction = b.addModule("gameplay_interaction", .{
-        .root_source_file = b.path("src/gameplay_interaction.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    inline for (module_names) |name| {
+        _ = b.addModule(name, .{
+            .root_source_file = b.path("src/" ++ name ++ ".zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+    }
+    b.modules.get("interactions").?.addImport("conditions", foundation_dep.module("conditions"));
+    b.modules.get("smart_objects").?.addImport("math", foundation_dep.module("math"));
+    b.modules.get("smart_objects").?.addImport("conditions", foundation_dep.module("conditions"));
+    b.modules.get("smart_objects").?.addImport("reservations", foundation_dep.module("reservations"));
+    b.modules.get("attributes").?.addImport("modifiers", foundation_dep.module("modifiers"));
+    b.modules.get("effects").?.addImport("modifiers", foundation_dep.module("modifiers"));
+    b.modules.get("effects").?.addImport("attributes", b.modules.get("attributes").?);
+    b.modules.get("integrations").?.addImport("math", foundation_dep.module("math"));
 
     const gameplay = b.addModule("zengy_gameplay", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    gameplay.addImport("gameplay_tags", gameplay_tags);
-    gameplay.addImport("gameplay_attributes", gameplay_attributes);
-    gameplay.addImport("gameplay_interaction", gameplay_interaction);
+    inline for (module_names) |name| {
+        gameplay.addImport(name, b.modules.get(name).?);
+    }
 
     const test_step = b.step("test", "Run Gameplay unit tests");
-    inline for (.{ gameplay, gameplay_tags, gameplay_attributes, gameplay_interaction }) |module| {
-        const module_tests = b.addTest(.{ .root_module = module });
+    const facade_tests = b.addTest(.{ .root_module = gameplay });
+    test_step.dependOn(&b.addRunArtifact(facade_tests).step);
+    inline for (module_names) |name| {
+        const module_tests = b.addTest(.{ .root_module = b.modules.get(name).? });
         test_step.dependOn(&b.addRunArtifact(module_tests).step);
     }
 
-    const headless_tests = [_]struct { name: []const u8, path: []const u8, import_name: []const u8, module: *std.Build.Module }{
-        .{ .name = "tags", .path = "tests/tags_tests.zig", .import_name = "gameplay_tags", .module = gameplay_tags },
-        .{ .name = "attributes", .path = "tests/attributes_tests.zig", .import_name = "gameplay_attributes", .module = gameplay_attributes },
-        .{ .name = "interaction", .path = "tests/interaction_tests.zig", .import_name = "gameplay_interaction", .module = gameplay_interaction },
-    };
-    inline for (headless_tests) |suite| {
-        const test_mod = b.createModule(.{
-            .root_source_file = b.path(suite.path),
-            .target = target,
-            .optimize = optimize,
-        });
-        test_mod.addImport(suite.import_name, suite.module);
-        const unit_tests = b.addTest(.{ .root_module = test_mod });
-        test_step.dependOn(&b.addRunArtifact(unit_tests).step);
-    }
+    const integration = b.createModule(.{
+        .root_source_file = b.path("tests/integration.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    integration.addImport("actions", b.modules.get("actions").?);
+    integration.addImport("interactions", b.modules.get("interactions").?);
+    integration.addImport("smart_objects", b.modules.get("smart_objects").?);
+    integration.addImport("attributes", b.modules.get("attributes").?);
+    integration.addImport("effects", b.modules.get("effects").?);
+    integration.addImport("integrations", b.modules.get("integrations").?);
+    const integration_tests = b.addTest(.{ .root_module = integration });
+    test_step.dependOn(&b.addRunArtifact(integration_tests).step);
 
     if (b.lazyDependency("zengy", .{ .target = target, .optimize = optimize, .@"sdk-only" = true })) |sdk| {
         const plugin = b.addModule("gameplay_plugin", .{
@@ -58,42 +68,22 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         plugin.addImport("engine", sdk.module("engine"));
-        plugin.addImport("picking", sdk.module("picking"));
-        plugin.addImport("gameplay_tags", gameplay_tags);
-        plugin.addImport("gameplay_attributes", gameplay_attributes);
-        plugin.addImport("gameplay_interaction", gameplay_interaction);
-
-        const plugin_step = b.step("test-plugin", "Run optional Zengy plugin tests");
-        const plugin_tests = b.addTest(.{ .root_module = plugin });
-        plugin_step.dependOn(&b.addRunArtifact(plugin_tests).step);
-
-        const plugin_suites = [_]struct { path: []const u8, picking: bool }{
-            .{ .path = "tests/tags_plugin_tests.zig", .picking = false },
-            .{ .path = "tests/attributes_plugin_tests.zig", .picking = false },
-            .{ .path = "tests/interaction_plugin_tests.zig", .picking = true },
-        };
-        inline for (plugin_suites) |suite| {
-            const test_mod = b.createModule(.{
-                .root_source_file = b.path(suite.path),
-                .target = target,
-                .optimize = optimize,
-            });
-            test_mod.addImport("engine", sdk.module("engine"));
-            test_mod.addImport("gameplay_plugin", plugin);
-            test_mod.addImport("gameplay_tags", gameplay_tags);
-            test_mod.addImport("gameplay_attributes", gameplay_attributes);
-            test_mod.addImport("gameplay_interaction", gameplay_interaction);
-            if (suite.picking) test_mod.addImport("picking", sdk.module("picking"));
-            const unit_tests = b.addTest(.{ .root_module = test_mod });
-            plugin_step.dependOn(&b.addRunArtifact(unit_tests).step);
+        inline for (.{ "actions", "interactions", "smart_objects", "attributes", "effects" }) |name| {
+            plugin.addImport(name, b.modules.get(name).?);
         }
+        const plugin_tests = b.addTest(.{ .root_module = plugin });
+        const plugin_step = b.step("test-plugin", "Run optional Zengy plugin tests");
+        plugin_step.dependOn(&b.addRunArtifact(plugin_tests).step);
         test_step.dependOn(plugin_step);
     }
 
-    const module_examples = [_]struct { name: []const u8, path: []const u8, import_name: []const u8 }{
-        .{ .name = "tags", .path = "examples/tags/main.zig", .import_name = "gameplay_tags" },
-        .{ .name = "attributes", .path = "examples/attributes/main.zig", .import_name = "gameplay_attributes" },
-        .{ .name = "interaction", .path = "examples/interaction/main.zig", .import_name = "gameplay_interaction" },
+    const module_examples = [_]struct { name: []const u8, path: []const u8, imports: []const []const u8 }{
+        .{ .name = "actions", .path = "examples/actions/main.zig", .imports = &.{"actions"} },
+        .{ .name = "interactions", .path = "examples/interactions/main.zig", .imports = &.{"interactions"} },
+        .{ .name = "smart-objects", .path = "examples/smart_objects/main.zig", .imports = &.{"smart_objects"} },
+        .{ .name = "attributes", .path = "examples/attributes/main.zig", .imports = &.{"attributes"} },
+        .{ .name = "effects", .path = "examples/effects/main.zig", .imports = &.{ "effects", "attributes" } },
+        .{ .name = "npc", .path = "examples/npc/main.zig", .imports = &.{ "actions", "interactions", "smart_objects", "integrations" } },
     };
     const run_examples = b.step("run-examples", "Run one usage example per Gameplay module");
     inline for (module_examples) |module_example| {
@@ -102,7 +92,9 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
-        module_example_mod.addImport(module_example.import_name, b.modules.get(module_example.import_name).?);
+        inline for (module_example.imports) |import_name| {
+            module_example_mod.addImport(import_name, b.modules.get(import_name).?);
+        }
         const module_example_exe = b.addExecutable(.{
             .name = "gameplay-" ++ module_example.name,
             .root_module = module_example_mod,
@@ -115,16 +107,6 @@ pub fn build(b: *std.Build) void {
     }
     const run_example = b.step("run-example", "Run the headless Gameplay examples");
     run_example.dependOn(run_examples);
-
-    const bench_mod = b.createModule(.{
-        .root_source_file = b.path("bench/tags_bench.zig"),
-        .target = target,
-        .optimize = .ReleaseFast,
-    });
-    bench_mod.addImport("gameplay_tags", gameplay_tags);
-    const bench_exe = b.addExecutable(.{ .name = "tags-bench", .root_module = bench_mod });
-    const bench_step = b.step("bench", "Run tag cardinality and query benchmarks (ReleaseFast)");
-    bench_step.dependOn(&b.addRunArtifact(bench_exe).step);
 
     addVisualExamples(b, target, optimize);
 }
@@ -156,7 +138,7 @@ fn addVisualExamples(
     canvas.addImport("draw_2d", draw_2d);
 
     const module = b.createModule(.{
-        .root_source_file = b.path("examples/interaction_visual/main.zig"),
+        .root_source_file = b.path("examples/npc_visual/main.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -165,15 +147,16 @@ fn addVisualExamples(
     module.addImport("zengy", zengy_mod);
     module.addImport("draw_2d", draw_2d);
     module.addImport("canvas", canvas);
-    module.addImport("gameplay_interaction", b.modules.get("gameplay_interaction").?);
+    module.addImport("smart_objects", b.modules.get("smart_objects").?);
+    module.addImport("interactions", b.modules.get("interactions").?);
     const exe = b.addExecutable(.{
-        .name = "gameplay-interaction-visual",
+        .name = "gameplay-npc-visual",
         .root_module = module,
     });
     exe.root_module.addRPath(.{ .cwd_relative = b.pathJoin(&.{ wgpu_root, "lib" }) });
     const run = b.addRunArtifact(exe);
     const run_visual = b.step("run-examples-visual", "Open the visual Gameplay examples");
     run_visual.dependOn(&run.step);
-    const step = b.step("run-example-interaction-visual", "Open the visual interaction example");
+    const step = b.step("run-example-npc-visual", "Open the visual NPC example");
     step.dependOn(&run.step);
 }

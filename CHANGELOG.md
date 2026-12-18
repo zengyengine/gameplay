@@ -2,6 +2,7 @@
 
 ## 0.1.0
 
-- Adapted gameplay tags, attributes, and interaction from the previous official packages onto Zengy 0.4.
-- Algorithm modules stay headless. Optional plugins register with `App.addPlugin`.
-- Added one headless usage example per module, plus a windowed interaction example.
+- Replaced the adapted tags, attributes, and interaction surface with the Gameplay 0.1 modules: Actions, Interactions, Smart Objects, Attributes, and Effects.
+- Gameplay now depends on Foundation. Attributes use Modifiers, Interactions may use Conditions, and Smart Objects use Reservations.
+- Character and Navigation integrations are optional and fall back when those packages are absent.
+- Added a headless NPC example, a windowed NPC example, and an integration test for reserve, interact, and cancel.

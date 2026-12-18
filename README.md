@@ -1,62 +1,91 @@
 # gameplay
 
-Gameplay modules for [Zengy](https://github.com/zengyengine/zengy): namespaced tags, attributes and timed effects, and interaction sessions.
+Gameplay modules for [Zengy](https://github.com/zengyengine/zengy): actions, interactions, smart objects, attributes, and effects.
 
-The algorithm modules depend only on `std`. Import them from a tool, a dedicated server, or a game without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.4.
-
-This package keeps the behavior of the former `gameplay-tags`, `gameplay-attributes`, and `gameplay-interaction` packages. [Foundation](https://github.com/zengyengine/foundation) Tags and Modifiers are lower-level primitives. They do not replace owner claims, tag retirement, attribute stacking, veto batches, stable save keys, or interaction holds.
+The algorithm modules depend on [Foundation](https://github.com/zengyengine/foundation) and can run without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.4. Gameplay does not require Visual, Character, or Navigation.
 
 | Module | Import | Needs | What it gives you |
 | --- | --- | --- | --- |
-| Tags | `@import("gameplay_tags")` | `std` | Owner registration, hierarchical queries, atomic changes, name-based saves |
-| Attributes | `@import("gameplay_attributes")` | `std` | Bounded attributes, stacking, veto batches, timed effects, stable save keys |
-| Interaction | `@import("gameplay_interaction")` | `std` | Candidates, ranking, hold sessions, validation at execution |
+| Actions | `@import("actions")` | `std` | Lifecycle, progress, cancel, interrupt, dependencies, sequences, parallel work, conflict policies |
+| Interactions | `@import("interactions")` | Foundation Conditions | Register, discover, filter, prioritize, execute, cancel, and report why an interaction is unavailable |
+| Smart Objects | `@import("smart_objects")` | Foundation Reservations, Math, Conditions | Use slots with capacity, conditions, reservation state, and a find/reserve/release flow |
+| Attributes | `@import("attributes")` | Foundation Modifiers | Game-defined numeric values evaluated through modifiers |
+| Effects | `@import("effects")` | Attributes and Modifiers | Persistent or temporary changes to attributes |
+| Integrations | `@import("integrations")` | Foundation Math | Optional Character and Navigation hooks that fall back when those packages are absent |
 
 The facade `@import("zengy_gameplay")` re-exports the same modules.
 
-Status: initial version (`0.1.0`). Tested with Zig `0.17.1` and the Zengy revision pinned in `build.zig.zon`. No release tag is published yet; pin the commit you fetch.
+Status: version (`0.1.0`). Tested with Zig `0.17.1` and the Zengy revision pinned in `build.zig.zon`. No release tag is published yet; pin the commit you fetch.
 
 ## Install
 
 ```sh
-zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#c4fddb02c22e7243d09a08312891e09d15ce9ac4
+zig fetch --save=zengy_foundation git+https://github.com/zengyengine/foundation#82c627b8776cf5492b0d5d5f3f9133c78311d11d
+zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#GAMEPLAY_PIN
 ```
 
-That revision is the initial published commit. Pin a later commit explicitly when you adopt one. `build.zig.zon` of this package pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules does not need that SDK dependency.
+Pin the commits you fetch. `build.zig.zon` of this package pins Foundation and pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules still needs Foundation, and does not need the Zengy dependency.
 
 `build.zig` of your project:
 
 ```zig
+const foundation = b.dependency("zengy_foundation", .{ .target = target, .optimize = optimize });
 const gameplay = b.dependency("zengy_gameplay", .{ .target = target, .optimize = optimize });
-exe.root_module.addImport("gameplay_tags", gameplay.module("gameplay_tags"));
-exe.root_module.addImport("gameplay_attributes", gameplay.module("gameplay_attributes"));
-exe.root_module.addImport("gameplay_interaction", gameplay.module("gameplay_interaction"));
+exe.root_module.addImport("actions", gameplay.module("actions"));
+exe.root_module.addImport("interactions", gameplay.module("interactions"));
+exe.root_module.addImport("smart_objects", gameplay.module("smart_objects"));
+exe.root_module.addImport("attributes", gameplay.module("attributes"));
+exe.root_module.addImport("effects", gameplay.module("effects"));
 exe.root_module.addImport("zengy_gameplay", gameplay.module("zengy_gameplay"));
 // optional, requires the package's Zengy dependency to resolve:
 exe.root_module.addImport("gameplay_plugin", gameplay.module("gameplay_plugin"));
+_ = foundation;
 ```
 
-Your project must use the same Zengy SDK revision as the plugin module. The plugin is built against the Zengy dependency declared by this package.
+`interactions` imports Foundation `conditions`. `smart_objects` imports `math`, `conditions`, and `reservations`. `attributes` imports `modifiers`. `effects` imports `attributes` and `modifiers`. The named modules already wire those imports.
 
-Use `gameplay_tags`, not Foundation `@import("tags")`, when you need gameplay owners, retirement, and the 512-tag bitset.
+Your project must use the same Zengy SDK revision as the plugin module. The plugin is built against the Zengy dependency declared by this package.
 
 ## Quick start
 
 ```zig
-const gameplay_tags = @import("gameplay_tags");
-const gameplay_attributes = @import("gameplay_attributes");
-const gameplay_interaction = @import("gameplay_interaction");
+const actions = @import("actions");
+const interactions = @import("interactions");
+const smart_objects = @import("smart_objects");
+const attributes = @import("attributes");
 
-var registry = gameplay_tags.TagRegistry.init(allocator);
-defer registry.deinit();
-_ = try registry.register(1, "character.state.stunned");
+var scheduler = actions.Scheduler.init(allocator);
+defer scheduler.deinit();
+const open = try scheduler.submit(.{
+    .id = "open",
+    .owner = 1,
+    .duration_ticks = 0,
+});
 
-var store = gameplay_attributes.AttributeStore.init(allocator);
-defer store.deinit();
-const speed = try store.defineAttribute("character.speed", .{ .min = 0, .max = 20, .default = 5 });
-try store.setBase(1, speed, 6, null);
+var system = interactions.System.init(allocator);
+defer system.deinit();
+try system.register(1, .{
+    .id = "open",
+    .priority = 10,
+    .max_distance = 2.5,
+    .duration_ticks = 0,
+});
 
-const chosen = gameplay_interaction.candidates.best(candidates, 1);
+var world = smart_objects.World.init(allocator);
+defer world.deinit();
+_ = try world.add(.{
+    .id = "sofa",
+    .slots = &.{
+        .{ .position = .{ -1, 0, 0 } },
+        .{ .position = .{ 0, 0, 0 } },
+        .{ .position = .{ 1, 0, 0 } },
+    },
+});
+
+var set = attributes.AttributeSet.init(allocator);
+defer set.deinit();
+try set.define("health", 100);
+try set.define("speed", 5);
 ```
 
 Optional Zengy plugins, registered explicitly:
@@ -64,208 +93,140 @@ Optional Zengy plugins, registered explicitly:
 ```zig
 const gameplay_plugin = @import("gameplay_plugin");
 
-try app.addPlugin(gameplay_plugin.TagsPlugin);         // TagRegistry, ChangeQueue, GameplayTags
-try app.addPlugin(gameplay_plugin.AttributesPlugin);   // AttributeStore and despawn cleanup
-try app.addPlugin(gameplay_plugin.InteractionPlugin);  // InteractionController
+try app.addPlugin(gameplay_plugin.ActionsPlugin);        // inserts actions.Scheduler
+try app.addPlugin(gameplay_plugin.InteractionsPlugin);   // inserts interactions.System
+try app.addPlugin(gameplay_plugin.SmartObjectsPlugin);   // inserts smart_objects.World
+try app.addPlugin(gameplay_plugin.AttributesPlugin);     // inserts attributes.AttributeSet
+try app.addPlugin(gameplay_plugin.EffectsPlugin);        // inserts effects.Board
 ```
 
-Plugins are never registered implicitly. After `app.initialize()`, read the resources with `app.resources.get`. Call `flushChanges` and `flushEvents` at one boundary per frame. The game calls `InteractionController.tick` itself.
+Plugins are never registered implicitly. Plugin ids are `zengy.gameplay.actions`, `zengy.gameplay.interactions`, `zengy.gameplay.smart_objects`, `zengy.gameplay.attributes`, and `zengy.gameplay.effects`. After `app.initialize()`, read the resources with `app.resources.get`. The game ticks the scheduler, interaction system, smart-object world, and effect board itself.
 
-`registerModule` remains available for the same resources:
+## Actions (`actions`)
+
+An action moves through `pending`, `running`, `completed`, `failed`, and `cancelled`.
+
+| Call | Behavior |
+| --- | --- |
+| `submit` | Starts the action unless a dependency, precondition, or conflict blocks it |
+| `submitSequence` | Runs child actions in order |
+| `submitParallel` | Runs child actions together |
+| `depend` / `Spec.depends_on` | Keeps an action pending until the dependency completes |
+| `tick` | Advances running durations |
+| `cancel` | Cancels a pending or running action and its children |
+| `interrupt` | Cancels a running action |
+| `progress` | Reports `[0, 1]` |
+| `drainEvents` | Copies completion events |
+
+Conflict policies apply to the same owner and a non-zero `conflict_group`:
+
+| Policy | Behavior |
+| --- | --- |
+| `.reject` | The new action fails |
+| `.interrupt` | The busy action is cancelled and the new action starts |
+| `.queue` | The new action stays pending until the group is free |
+
+A duration of `0` completes as soon as the action starts. A failed precondition marks the action `failed`.
+
+## Interactions (`interactions`)
+
+Players and NPCs use the same registry. The caller supplies distance, so the module does not read keyboard, mouse, UI, or a physics provider.
 
 ```zig
-try app.registerModule(gameplay_plugin.tagsModule());
-try app.registerModule(gameplay_plugin.attributesModule());
-try app.registerModule(gameplay_plugin.interactionModule());
+const found = try system.discover(allocator, query);
+defer allocator.free(found);
+const session = try system.begin(actor, target, "open", query);
+system.tick(1);
+_ = system.cancel(session);
 ```
 
-Use either the plugin or the module descriptor for a given resource, not both.
+`discover` returns available offers first, then higher priority, then shorter distance. Unavailable offers stay in the list with a reason: `too_far`, `condition_failed`, `busy`, `unknown`, or `cancelled`.
 
-## Tags (`gameplay_tags`)
+A condition is evaluated only when `Query.conditions` is present. If an interaction declares a condition and the context is absent, the interaction is unavailable. One actor may run one session at a time.
 
-Names are namespaced with dots, for example `character.state.stunned`. Input is normalized to lowercase before it is stored. Malformed names are rejected.
+## Smart Objects (`smart_objects`)
 
-| Concept | Behavior |
-| --- | --- |
-| Registry | Owns names, implicit ancestors, and owner claims. Registering `state.dead` also creates `state`. |
-| Owners | `u64` ids chosen by the game. The same owner registering the same name is idempotent. A shared name retires only after the last claim is removed. |
-| Entity tags | A `TagSet` bitset. The registry never stores entity handles. |
-| Queries | Built once from names. An unknown name is an error and never creates a tag. |
-
-| Limit | Value |
-| --- | --- |
-| `max_tags` | 512 |
-| `max_claims` | 4096 |
-| `max_name_len` | 128 |
-| `max_segment_len` | 32 |
+Each slot stores a relative position, capacity, optional condition, interaction ids, an animation id, reservation state, and a desired orientation.
 
 ```zig
-const owner: u64 = 1;
-_ = try registry.register(owner, "character.state.stunned");
+const found = world.find(actor_position, 4, null) orelse return;
+const reservation = try world.reserve(found.object, found.slot, actor, 300, null);
+// Move to found.position, then run the slot interaction.
+_ = world.release(reservation);
+```
 
-const query = try registry.query(.{
-    .any = &.{"character.state"},
-    .none = &.{"character.state.dead"},
-    .hierarchical = true,
+The use flow is find, validate, reserve, move, use, and release. `cancelOwner` releases every reservation of that owner. Navigation and animation are optional: the world returns the destination and animation id, and the caller performs the move. Each world owns its reservation table.
+
+When a slot declares a condition, `find` and `reserve` need a Foundation condition context. Without that context the slot is skipped or `reserve` returns `error.ConditionFailed`.
+
+## Attributes (`attributes`)
+
+The game defines attribute names and base values. `value` evaluates Foundation modifiers.
+
+```zig
+try set.define("speed", 5);
+_ = try set.addModifier("speed", .{ .operation = .{ .multiply = 1.5 } });
+const speed = try set.value("speed");
+```
+
+`setBase`, `base`, `removeModifier`, `removeSource`, and `tick` follow the Foundation modifier rules.
+
+## Effects (`effects`)
+
+An effect applies one modifier to one attribute. `duration_ticks = null` keeps the effect until `remove`. `tick` advances the attribute set and drops expired effects.
+
+```zig
+_ = try board.apply(&set, .{
+    .id = "haste",
+    .attribute = "speed",
+    .operation = .{ .add = 2 },
+    .duration_ticks = 30,
 });
-
-var set = gameplay_tags.TagSet{};
-var added = gameplay_tags.TagSet{};
-added.set(try registry.resolve("character.state.stunned"));
-const result = try registry.applyChanges(&set, .{ .add = added });
-if (registry.matches(set, query)) { /* the entity matches */ }
+board.tick(&set, 1);
 ```
 
-`applyChanges` is atomic. A batch with a conflicting or retired entry changes nothing. Retired names can still be removed from existing sets, and registering them again reactivates the same id.
+## Optional Character and Navigation
 
-Systems that edit tags push a `ChangeRecord` into `ChangeQueue`. `flushChanges` posts one `gameplay.tags.changed` event per real change. If posting fails partway, the queue is kept.
-
-`serialization.encode` writes sorted names joined by commas. `serialization.decode` takes an `UnknownPolicy`:
-
-- `reject` fails when a name is not registered.
-- `retain` keeps unknown names in `Decoded.retained` so they survive a round trip.
-
-## Attributes (`gameplay_attributes`)
-
-The package has no health, mana, or other policy. A game defines its own attributes.
-
-| Concept | Behavior |
-| --- | --- |
-| Attribute | A name plus `Bounds { min, max, default }`. The base value is stored raw. The effective value is clamped. |
-| Subject | A nonzero `u64`, usually `EntityHandle.toU64`. |
-| Effect | One modifier on one attribute of one subject. |
-| Handle | Transient identity of one live effect. Handles are never reused. |
-
-Effective value = clamp(override ?? ((base + sum of adds) * product of multiplies)).
-
-1. Start from the base value and apply every `add` in insertion order.
-2. Apply every `multiply` in insertion order.
-3. If any `override` exists, the highest `priority` wins. Ties go to the earlier insertion.
-4. Clamp to the attribute bounds.
-
-| Policy | Same `(subject, attribute, source_key, stack_key)` |
-| --- | --- |
-| `independent` | Always creates a new effect. |
-| `refresh` | Keeps the existing effect and resets its remaining duration. |
-| `replace` | Updates operation, value, priority, and duration in place. |
-
-```zig
-const speed = try store.defineAttribute("character.speed", .{ .min = 0, .max = 20, .default = 5 });
-try store.setBase(1, speed, 6, null);
-_ = try store.applyEffect(.{
-    .subject = 1,
-    .attribute = speed,
-    .operation = .add,
-    .value = 3,
-    .duration_s = 1,
-}, null);
-_ = try store.tick(1.0 / 60.0);
-```
-
-`tick` advances timed effects and removes every effect that expires in that tick together. Permanent effects use `duration_s = +inf`.
-
-Changes go through `applyBatch(commands, veto)`. A refusal or an invalid command aborts the whole batch. Each committed change appends an event. `flushEvents` posts `gameplay.attributes.changed` and clears the queue. If posting fails partway, the queue is kept.
-
-`serialization.save` writes `gameplay-attributes 1` with stable keys from a game-provided `KeyMap`. Runtime handles and runtime `source` subjects are never written. `serialization.load` parses the file first and applies it as one batch.
-
-Conditional effects, such as "only while stunned", stay in the game: read the tag check, then issue `apply_effect` or `cancel_effect`. Attributes do not depend on tags.
-
-| Limit | Value |
-| --- | --- |
-| `max_attributes` | 64 |
-| `max_effects` | 4096 |
-| `max_subjects` | 4096 |
-| `max_magnitude` | 1e9 |
-| `max_multiplier` | 1e3 |
-| `max_name_len` | 64 |
-
-`AttributesPlugin` installs a despawn observer. Destroying an entity drops its base values and effects in the same frame, and clears runtime `source` values that pointed at it.
-
-## Interaction (`gameplay_interaction`)
-
-The package has no physics, input, or UI dependency. Visibility, input mapping, and prompt display are game-owned.
-
-| Concept | Behavior |
-| --- | --- |
-| Candidate | One possible target: subject, prompt, range, distance, priority, layers, enabled, visibility. |
-| Eligibility | Enabled, layer mask, finite range, then visibility when required. |
-| Ranking | Higher priority, then nearer, then lower subject. |
-| Controller | One session per input slot, up to 4. |
-
-Selecting a candidate never mutates game state. `begin` checks the slot, the candidate, duplicate claims, existence, range, and `validate`. An instant interaction then runs `execute`. A positive hold starts a session. Completion repeats existence, range, and `validate` before `execute`. `release` and `cancel` stop a hold without executing.
-
-```zig
-var controller = gameplay_interaction.Controller{};
-const target = gameplay_interaction.candidates.best(buffer.slice(), layer_mask) orelse return;
-const result = try controller.begin(0, target, .{ .prompt_id = target.prompt_id, .hold_s = 0.5 }, origin, layer_mask, .{
-    .context = &game,
-    .distance_to = distanceTo,
-    .validate = validate,
-    .execute = execute,
-});
-```
-
-The picking adapter lives in the plugin because it reads the SDK `Interactable` component:
-
-```zig
-try gameplay_plugin.picking_adapter.fromHits(&app.world, hits, origin, visibility, &buffer);
-```
-
-Only `world_3d` and `custom` hits are considered. Dead entities and entities without `Interactable` are skipped. If line of sight is required and no `VisibilityProvider` answers, the candidate fails closed. More than 32 candidates returns `error.CapacityExceeded` and keeps the candidates that fit.
-
-| Limit | Value |
-| --- | --- |
-| `max_instigators` | 4 slots |
-| `max_candidates` | 32 per query |
+`integrations.positionOr` reads a character hook when one is supplied and otherwise returns the fallback position. `integrations.requestMove` returns false when navigation is absent or rejects the request. Gameplay keeps working in both cases.
 
 ## Examples
 
+Headless examples print one line and exit:
+
 ```sh
-zig build run-example-tags
+zig build run-example-actions
+zig build run-example-interactions
+zig build run-example-smart-objects
 zig build run-example-attributes
-zig build run-example-interaction
+zig build run-example-effects
+zig build run-example-npc
 zig build run-examples
 ```
 
-The windowed interaction example needs SDL3, the desktop Zengy profile, and wgpu-native:
+The NPC example places one character and several NPCs around a sofa. They locate slots, reserve them, sit, and one actor cancels so another can use the freed slot. Character and Navigation packages are not required.
+
+The windowed example needs SDL3, the desktop Zengy profile, and wgpu-native:
 
 ```sh
-# from a Zengy checkout
-python3 tools/wgpu/install_wgpu.py --output .deps/wgpu-native
-
-zig build run-example-interaction-visual -Dwgpu-root=/absolute/path/to/.deps/wgpu-native
-zig build run-examples-visual -Dwgpu-root=/absolute/path/to/.deps/wgpu-native
+zig build run-example-npc-visual -Dwgpu-root=/absolute/path/to/.deps/wgpu-native
 ```
 
-When this repository sits next to a Zengy checkout at `../../..`, the default `wgpu-root` points at that checkout's `.deps/wgpu-native`. Pass `-Dwgpu-root` otherwise. Escape or the close button ends the window. `ZENGY_EXAMPLE_FRAMES=12` exits after 12 frames.
-
-| Example | What it shows |
-| --- | --- |
-| Tags | Owned registration, a hierarchical query, and a name-based save |
-| Attributes | A timed add effect and the value after it expires |
-| Interaction | Ranking, a hold, and execution only after validation |
-| Interaction visual | Hover ranking. Click uses the door. Hold uses the chest or the NPC. |
-
-Tags and Attributes stay headless because they are data and evaluation.
+Escape or the close button ends the window. `ZENGY_EXAMPLE_FRAMES=12` exits after 12 frames.
 
 ## Tests
 
 ```sh
 zig build test --summary all
-zig build test -Doptimize=ReleaseSafe --summary all
 zig build test-plugin
-zig build bench
 ```
 
-`zig build test` runs the unit tests and the headless examples. Plugin tests run when the Zengy dependency resolves. The benchmark reports nanoseconds per tag operation in ReleaseFast.
-
-The tests cover the original package behavior: owner retirement, atomic tag batches, name-based tag saves, stacking, veto rollback, timed expiry, stable attribute keys, hold cancellation, picking visibility, and plugin lifecycle.
+`zig build test` runs the unit tests, the integration test, and the headless examples. Plugin tests run when the Zengy dependency resolves.
 
 ## Limits and notes
 
-- Tag reflection is not supported. Saves use names.
-- Tag and attribute events are delivered only when the flush helpers run.
-- Attributes do not gate effects on tags. The game issues the command after its own check.
-- Interaction slots are local indices. Networking is out of scope.
-- Prompt text, icons, and layout belong to the game.
+- This version implements the Gameplay 0.1 modules: Actions, Interactions, Smart Objects, Attributes, and Effects.
+- Abilities, Targeting, Inventory, Recipes, Dialogue, and Perception are outside this version.
+- Interactions do not bind keys or draw prompts.
+- Smart Objects do not pathfind or play animations.
+- Tags stay in Foundation. This package does not ship a separate gameplay tag registry.
 - Licensed under the MIT License (see `LICENSE`).

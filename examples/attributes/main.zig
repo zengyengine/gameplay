@@ -1,28 +1,19 @@
-//! Attributes example: define a schema, apply a timed effect, and read the effective value.
+//! Attributes example: define game values and apply a Foundation modifier.
 const std = @import("std");
-const gameplay_attributes = @import("gameplay_attributes");
+const attributes = @import("attributes");
 
 pub fn main() !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
 
-    var store = gameplay_attributes.AttributeStore.init(gpa.allocator());
-    defer store.deinit();
+    var set = attributes.AttributeSet.init(gpa.allocator());
+    defer set.deinit();
+    try set.define("health", 100);
+    try set.define("speed", 5);
+    _ = try set.addModifier("speed", .{ .operation = .{ .multiply = 1.5 } });
 
-    const speed = try store.defineAttribute("character.speed", .{ .min = 0, .max = 20, .default = 5 });
-    const subject: gameplay_attributes.Subject = 1;
-    try store.setBase(subject, speed, 6, null);
-    _ = try store.applyEffect(.{
-        .subject = subject,
-        .attribute = speed,
-        .operation = .add,
-        .value = 3,
-        .duration_s = 1,
-    }, null);
-
-    const boosted = try store.effectiveValue(subject, speed);
-    _ = try store.tick(1);
-    const restored = try store.effectiveValue(subject, speed);
-    if (boosted != 9 or restored != 6) return error.UnexpectedAttributes;
-    std.debug.print("speed boosted={d:.1} restored={d:.1}\n", .{ boosted, restored });
+    std.debug.print("health={d:.1} speed={d:.1}\n", .{
+        try set.value("health"),
+        try set.value("speed"),
+    });
 }
