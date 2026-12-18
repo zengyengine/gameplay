@@ -1,0 +1,24 @@
+.{
+    .name = .zengy_gameplay,
+    .version = "0.1.0",
+    .fingerprint = 0x889e6ee05d0bd4bb,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zengy = .{
+            .url = "git+https://github.com/zengyengine/zengy#96b12eaa68ffe1202f154b8e3ca28a76a551c641",
+            .hash = "zengy-0.4.0-QXZEGoUCngMq_Ik-HInd5zFRkC29fElmFWX0o_pdNdo7",
+            .lazy = true,
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tests",
+        "examples",
+        "bench",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+    },
+}
