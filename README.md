@@ -19,10 +19,10 @@ Status: initial version (`0.1.0`). Tested with Zig `0.17.1` and the Zengy revisi
 ## Install
 
 ```sh
-zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#COMMIT
+zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#c4fddb02c22e7243d09a08312891e09d15ce9ac4
 ```
 
-Replace `COMMIT` with the revision you adopt. `build.zig.zon` of this package pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules does not need that SDK dependency.
+That revision is the initial published commit. Pin a later commit explicitly when you adopt one. `build.zig.zon` of this package pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules does not need that SDK dependency.
 
 `build.zig` of your project:
 
