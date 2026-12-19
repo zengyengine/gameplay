@@ -113,7 +113,7 @@ pub const Scheduler = struct {
             if (self.slotConst(dependency) == null) return error.UnknownAction;
         }
         const handle = try self.alloc(spec, .single);
-        try self.admit(handle);
+        self.tryStart(handle);
         return handle;
     }
 
@@ -127,12 +127,28 @@ pub const Scheduler = struct {
         return self.submitComposite(owner, id, steps, .parallel);
     }
 
-    /// Keeps `child` pending until `dependency` completes. A failed dependency fails the child.
+    /// Keeps `child` waiting until `dependency` completes. A failed dependency fails the child.
+    ///
+    /// `child` may be pending or running. A running child is parked as pending.
+    /// A dependency that already completed is accepted. Completed, failed, and
+    /// cancelled children return `error.InvalidState`. A self-dependency or a
+    /// dependency cycle also returns `error.InvalidState`.
     pub fn depend(self: *Scheduler, child: Handle, dependency: Handle) Error!void {
         const slot = self.slotMut(child) orelse return error.UnknownAction;
-        if (slot.status != .pending) return error.InvalidState;
-        if (self.slotConst(dependency) == null) return error.UnknownAction;
+        if (slot.status != .pending and slot.status != .running) return error.InvalidState;
+        const current = self.status(dependency) orelse return error.UnknownAction;
+        if (child.index == dependency.index and child.generation == dependency.generation) return error.InvalidState;
+        if (try self.reaches(dependency, child)) return error.InvalidState;
         try slot.dependencies.append(self.allocator, dependency);
+        switch (current) {
+            .completed => {
+                if (slot.status == .pending) self.tryStart(child);
+            },
+            .failed, .cancelled => self.finish(child, .failed, false),
+            .pending, .running => {
+                if (slot.status == .running) slot.status = .pending;
+            },
+        }
     }
 
     /// Advances running actions and starts pending actions that are no longer blocked.
@@ -202,21 +218,51 @@ pub const Scheduler = struct {
     }
 
     fn submitComposite(self: *Scheduler, owner: u64, id: []const u8, steps: []const Spec, kind: Kind) Error!Handle {
-        if (steps.len == 0) return error.EmptyId;
+        if (id.len == 0 or steps.len == 0) return error.EmptyId;
+        for (steps) |step| {
+            if (step.id.len == 0) return error.EmptyId;
+            for (step.depends_on) |dependency| {
+                if (self.slotConst(dependency) == null) return error.UnknownAction;
+            }
+        }
         const parent = try self.alloc(.{ .id = id, .owner = owner }, kind);
+        errdefer self.abandonTree(parent);
         for (steps) |step| {
             var child_spec = step;
             child_spec.owner = owner;
             const child = try self.alloc(child_spec, .single);
             self.slotMut(child).?.parent = parent;
-            try self.slotMut(parent).?.children.append(self.allocator, child);
+            self.slotMut(parent).?.children.append(self.allocator, child) catch |err| {
+                self.abandon(child);
+                return err;
+            };
         }
-        try self.admit(parent);
+        self.tryStart(parent);
         return parent;
     }
 
-    fn admit(self: *Scheduler, handle: Handle) Error!void {
+    fn startReady(self: *Scheduler) void {
+        var index: usize = 0;
+        while (index < self.slots.items.len) : (index += 1) {
+            const handle = self.handleAt(index) orelse continue;
+            const slot = self.slotConst(handle) orelse continue;
+            if (slot.status != .pending) continue;
+            if (slot.parent) |parent| {
+                const parent_slot = self.slotConst(parent) orelse continue;
+                if (parent_slot.status != .running) continue;
+                if (parent_slot.kind == .sequence) {
+                    if (parent_slot.next_child >= parent_slot.children.items.len) continue;
+                    const current = parent_slot.children.items[parent_slot.next_child];
+                    if (current.index != handle.index or current.generation != handle.generation) continue;
+                }
+            }
+            self.tryStart(handle);
+        }
+    }
+
+    fn tryStart(self: *Scheduler, handle: Handle) void {
         const slot = self.slotMut(handle) orelse return;
+        if (slot.status != .pending) return;
         if (slot.conflict_group != 0) {
             if (self.busyGroup(slot.owner, slot.conflict_group, handle)) |other| {
                 switch (slot.conflict_policy) {
@@ -232,28 +278,7 @@ pub const Scheduler = struct {
                 }
             }
         }
-        self.tryStart(handle);
-    }
-
-    fn startReady(self: *Scheduler) void {
-        var index: usize = 0;
-        while (index < self.slots.items.len) : (index += 1) {
-            const handle = self.handleAt(index) orelse continue;
-            const slot = self.slotConst(handle) orelse continue;
-            if (slot.status != .pending or slot.parent != null) continue;
-            self.tryStart(handle);
-        }
-    }
-
-    fn tryStart(self: *Scheduler, handle: Handle) void {
-        const slot = self.slotMut(handle) orelse return;
-        if (slot.status != .pending) return;
-        if (slot.conflict_group != 0 and self.busyGroup(slot.owner, slot.conflict_group, handle) != null) {
-            if (slot.conflict_policy == .queue) {
-                slot.queued = true;
-                return;
-            }
-        }
+        slot.queued = false;
         switch (self.dependencyState(slot)) {
             .waiting => return,
             .broken => {
@@ -271,12 +296,45 @@ pub const Scheduler = struct {
         slot.queued = false;
         slot.status = .running;
         if (slot.kind == .sequence) {
-            self.startChild(handle, 0);
+            self.resumeSequence(handle);
         } else if (slot.kind == .parallel) {
-            for (slot.children.items) |child| self.tryStart(child);
+            self.resumeParallel(handle);
         } else if (slot.duration_ticks == 0) {
             self.finish(handle, .completed, false);
         }
+    }
+
+    fn resumeSequence(self: *Scheduler, parent: Handle) void {
+        const slot = self.slotMut(parent) orelse return;
+        if (slot.next_child >= slot.children.items.len) {
+            self.finish(parent, .completed, false);
+            return;
+        }
+        const child = slot.children.items[slot.next_child];
+        switch (self.status(child) orelse .failed) {
+            .completed => self.startChild(parent, slot.next_child + 1),
+            .pending => self.tryStart(child),
+            .running => {},
+            .failed => self.finish(parent, .failed, false),
+            .cancelled => self.finish(parent, .cancelled, false),
+        }
+    }
+
+    fn resumeParallel(self: *Scheduler, parent: Handle) void {
+        const slot = self.slotConst(parent) orelse return;
+        for (slot.children.items) |child| {
+            if (self.status(child) == .pending) self.tryStart(child);
+        }
+        self.finishParallelIfReady(parent);
+    }
+
+    fn finishParallelIfReady(self: *Scheduler, parent: Handle) void {
+        const slot = self.slotConst(parent) orelse return;
+        if (slot.status != .running or slot.kind != .parallel) return;
+        for (slot.children.items) |child| {
+            if (self.status(child) != .completed) return;
+        }
+        self.finish(parent, .completed, false);
     }
 
     fn startChild(self: *Scheduler, parent: Handle, child_index: usize) void {
@@ -316,6 +374,7 @@ pub const Scheduler = struct {
 
     fn onChildFinished(self: *Scheduler, parent: Handle, child: Handle, child_status: Status) void {
         const slot = self.slotMut(parent) orelse return;
+        if (slot.status == .pending) return;
         if (slot.status != .running) return;
         if (child_status != .completed) {
             self.finish(parent, if (child_status == .cancelled) .cancelled else .failed, false);
@@ -330,6 +389,29 @@ pub const Scheduler = struct {
         }
         _ = child;
         self.finish(parent, .completed, false);
+    }
+
+    fn reaches(self: *const Scheduler, from: Handle, target: Handle) Error!bool {
+        var pending: std.ArrayList(Handle) = .empty;
+        defer pending.deinit(self.allocator);
+        try pending.append(self.allocator, from);
+        var cursor: usize = 0;
+        while (cursor < pending.items.len) : (cursor += 1) {
+            const handle = pending.items[cursor];
+            if (handle.index == target.index and handle.generation == target.generation) return true;
+            const slot = self.slotConst(handle) orelse continue;
+            for (slot.dependencies.items) |dependency| {
+                var seen = false;
+                for (pending.items) |item| {
+                    if (item.index == dependency.index and item.generation == dependency.generation) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) try pending.append(self.allocator, dependency);
+            }
+        }
+        return false;
     }
 
     fn dependencyState(self: *const Scheduler, slot: *const Slot) enum { ready, waiting, broken } {
@@ -363,12 +445,18 @@ pub const Scheduler = struct {
 
     fn alloc(self: *Scheduler, spec: Spec, kind: Kind) Error!Handle {
         if (spec.id.len == 0) return error.EmptyId;
+        for (spec.depends_on) |dependency| {
+            if (self.slotConst(dependency) == null) return error.UnknownAction;
+        }
         const id = try self.allocator.dupe(u8, spec.id);
-        errdefer self.allocator.free(id);
+        var id_owned = true;
+        errdefer if (id_owned) self.allocator.free(id);
         const handle = try self.allocHandle();
         var slot = &self.slots.items[handle.index];
         slot.occupied = true;
         slot.id = id;
+        id_owned = false;
+        errdefer self.abandon(handle);
         slot.owner = spec.owner;
         slot.status = .pending;
         slot.duration_ticks = spec.duration_ticks;
@@ -384,7 +472,6 @@ pub const Scheduler = struct {
         slot.dependencies = .empty;
         slot.queued = false;
         for (spec.depends_on) |dependency| {
-            if (self.slotConst(dependency) == null) return error.UnknownAction;
             try slot.dependencies.append(self.allocator, dependency);
         }
         return handle;
@@ -424,6 +511,20 @@ pub const Scheduler = struct {
         slot.children.deinit(self.allocator);
         slot.dependencies.deinit(self.allocator);
         slot.* = .{};
+    }
+
+    fn abandon(self: *Scheduler, handle: Handle) void {
+        const slot = self.slotMut(handle) orelse return;
+        const generation = slot.generation;
+        self.freeSlot(slot);
+        slot.generation = generation;
+        self.free_list.append(self.allocator, handle.index) catch {};
+    }
+
+    fn abandonTree(self: *Scheduler, handle: Handle) void {
+        const slot = self.slotMut(handle) orelse return;
+        while (slot.children.pop()) |child| self.abandon(child);
+        self.abandon(handle);
     }
 };
 
@@ -536,6 +637,139 @@ test "sequence, parallel, dependency, and conflict policies" {
         .conflict_group = 2,
         .conflict_policy = .interrupt,
     });
-    try std.testing.expectEqual(Status.cancelled, scheduler.status(current).?);
-    try std.testing.expectEqual(Status.running, scheduler.status(replacement).?);
+        try std.testing.expectEqual(Status.cancelled, scheduler.status(current).?);
+        try std.testing.expectEqual(Status.running, scheduler.status(replacement).?);
+    }
+
+test "depend parks a running action and composite children honor conflicts" {
+    var scheduler = Scheduler.init(std.testing.allocator);
+    defer scheduler.deinit();
+
+    const gate = try scheduler.submit(.{ .id = "gate", .owner = 1, .duration_ticks = 2 });
+    const waiter = try scheduler.submit(.{ .id = "waiter", .owner = 1, .duration_ticks = 2 });
+    try std.testing.expectEqual(Status.running, scheduler.status(waiter).?);
+    try scheduler.depend(waiter, gate);
+    try std.testing.expectEqual(Status.pending, scheduler.status(waiter).?);
+    scheduler.tick(2);
+    try std.testing.expectEqual(Status.completed, scheduler.status(gate).?);
+    try std.testing.expectEqual(Status.running, scheduler.status(waiter).?);
+
+    const instant = try scheduler.submit(.{ .id = "instant", .owner = 1, .duration_ticks = 0 });
+    try std.testing.expectEqual(Status.completed, scheduler.status(instant).?);
+    try std.testing.expectError(error.InvalidState, scheduler.depend(instant, gate));
+
+    const busy = try scheduler.submit(.{
+        .id = "busy",
+        .owner = 2,
+        .duration_ticks = 3,
+        .conflict_group = 1,
+    });
+    const sequence = try scheduler.submitSequence(2, "routine", &.{
+        .{
+            .id = "step",
+            .owner = 2,
+            .duration_ticks = 1,
+            .conflict_group = 1,
+            .conflict_policy = .reject,
+        },
+    });
+    try std.testing.expectEqual(Status.failed, scheduler.status(sequence).?);
+    try std.testing.expectEqual(Status.running, scheduler.status(busy).?);
+
+    const queued_parent = try scheduler.submitSequence(2, "queued-routine", &.{
+        .{
+            .id = "queued-step",
+            .owner = 2,
+            .duration_ticks = 1,
+            .conflict_group = 1,
+            .conflict_policy = .queue,
+        },
+    });
+    try std.testing.expectEqual(Status.running, scheduler.status(queued_parent).?);
+    scheduler.tick(3);
+    try std.testing.expectEqual(Status.completed, scheduler.status(busy).?);
+    try std.testing.expectEqual(Status.running, scheduler.status(queued_parent).?);
+    scheduler.tick(1);
+    try std.testing.expectEqual(Status.completed, scheduler.status(queued_parent).?);
+
+    const parallel_busy = try scheduler.submit(.{
+        .id = "parallel-busy",
+        .owner = 3,
+        .duration_ticks = 2,
+        .conflict_group = 4,
+    });
+    const parallel = try scheduler.submitParallel(3, "both", &.{
+        .{
+            .id = "left",
+            .owner = 3,
+            .duration_ticks = 1,
+            .conflict_group = 4,
+            .conflict_policy = .queue,
+        },
+        .{ .id = "right", .owner = 3, .duration_ticks = 1 },
+    });
+    try std.testing.expectEqual(Status.running, scheduler.status(parallel).?);
+    scheduler.tick(2);
+    try std.testing.expectEqual(Status.completed, scheduler.status(parallel_busy).?);
+    scheduler.tick(1);
+    try std.testing.expectEqual(Status.completed, scheduler.status(parallel).?);
+}
+
+test "invalid composite dependency leaves the scheduler reusable" {
+    var scheduler = Scheduler.init(std.testing.allocator);
+    defer scheduler.deinit();
+    const missing = Handle{ .index = 9, .generation = 1 };
+    try std.testing.expectError(error.UnknownAction, scheduler.submitSequence(1, "routine", &.{
+        .{ .id = "step", .owner = 1, .duration_ticks = 1, .depends_on = &.{missing} },
+    }));
+    const recovered = try scheduler.submit(.{ .id = "recovered", .owner = 1, .duration_ticks = 1 });
+    scheduler.tick(1);
+    try std.testing.expectEqual(Status.completed, scheduler.status(recovered).?);
+}
+
+test "self dependency, cycles, and queued actions waiting on a dependency" {
+    var scheduler = Scheduler.init(std.testing.allocator);
+    defer scheduler.deinit();
+
+    const looping = try scheduler.submit(.{ .id = "loop", .owner = 1, .duration_ticks = 3 });
+    try std.testing.expectError(error.InvalidState, scheduler.depend(looping, looping));
+    try std.testing.expectEqual(Status.running, scheduler.status(looping).?);
+
+    const first = try scheduler.submit(.{ .id = "first", .owner = 2, .duration_ticks = 2 });
+    const second = try scheduler.submit(.{
+        .id = "second",
+        .owner = 2,
+        .duration_ticks = 2,
+        .depends_on = &.{first},
+    });
+    try std.testing.expectError(error.InvalidState, scheduler.depend(first, second));
+
+    const gate = try scheduler.submit(.{ .id = "gate", .owner = 3, .duration_ticks = 4 });
+    const blocker = try scheduler.submit(.{
+        .id = "blocker",
+        .owner = 3,
+        .duration_ticks = 2,
+        .conflict_group = 1,
+    });
+    const queued = try scheduler.submit(.{
+        .id = "queued",
+        .owner = 3,
+        .duration_ticks = 1,
+        .conflict_group = 1,
+        .conflict_policy = .queue,
+    });
+    try scheduler.depend(queued, gate);
+    scheduler.tick(2);
+    try std.testing.expectEqual(Status.completed, scheduler.status(blocker).?);
+    try std.testing.expectEqual(Status.pending, scheduler.status(queued).?);
+    const rival = try scheduler.submit(.{
+        .id = "rival",
+        .owner = 3,
+        .duration_ticks = 1,
+        .conflict_group = 1,
+        .conflict_policy = .reject,
+    });
+    try std.testing.expectEqual(Status.failed, scheduler.status(rival).?);
+    scheduler.tick(2);
+    try std.testing.expectEqual(Status.running, scheduler.status(queued).?);
 }

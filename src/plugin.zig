@@ -55,13 +55,24 @@ pub const AttributesPlugin = struct {
 };
 
 /// Registers an effect board resource.
+///
+/// The board is bound to `attributes.AttributeSet`. That set is inserted first
+/// when it is missing, so the board is destroyed before the set.
 pub const EffectsPlugin = struct {
     pub const id = "zengy.gameplay.effects";
 
     pub fn build(app: *engine.App) !void {
-        if (app.resources.get(effects.Board) == null) {
-            try app.resources.insert(effects.Board, effects.Board.init(app.allocator));
+        if (app.resources.get(attributes.AttributeSet) == null) {
+            try app.resources.insert(attributes.AttributeSet, attributes.AttributeSet.init(app.allocator));
         }
+        const set = app.resources.get(attributes.AttributeSet).?;
+        if (app.resources.get(effects.Board)) |board| {
+            board.bind(set);
+            return;
+        }
+        var board = effects.Board.init(app.allocator);
+        board.bind(set);
+        try app.resources.insert(effects.Board, board);
     }
 };
 
@@ -79,4 +90,21 @@ test "gameplay plugins insert resources into a headless app" {
     try std.testing.expect(app.resources.get(smart_objects.World) != null);
     try std.testing.expect(app.resources.get(attributes.AttributeSet) != null);
     try std.testing.expect(app.resources.get(effects.Board) != null);
+}
+
+test "effects plugin clears modifiers before the attribute set is destroyed" {
+    var app = engine.App.init(std.testing.allocator, .{});
+    defer app.deinit();
+    try app.addPlugin(EffectsPlugin);
+    try app.initialize();
+
+    const set = app.resources.get(attributes.AttributeSet).?;
+    const board = app.resources.get(effects.Board).?;
+    try set.define("speed", 4);
+    _ = try board.apply(set, .{
+        .id = "haste",
+        .attribute = "speed",
+        .operation = .{ .add = 2 },
+    });
+    try std.testing.expectEqual(@as(f32, 6), try set.value("speed"));
 }

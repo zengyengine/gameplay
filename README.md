@@ -97,10 +97,10 @@ try app.addPlugin(gameplay_plugin.ActionsPlugin);        // inserts actions.Sche
 try app.addPlugin(gameplay_plugin.InteractionsPlugin);   // inserts interactions.System
 try app.addPlugin(gameplay_plugin.SmartObjectsPlugin);   // inserts smart_objects.World
 try app.addPlugin(gameplay_plugin.AttributesPlugin);     // inserts attributes.AttributeSet
-try app.addPlugin(gameplay_plugin.EffectsPlugin);        // inserts effects.Board
+try app.addPlugin(gameplay_plugin.EffectsPlugin);        // inserts effects.Board bound to the attribute set
 ```
 
-Plugins are never registered implicitly. Plugin ids are `zengy.gameplay.actions`, `zengy.gameplay.interactions`, `zengy.gameplay.smart_objects`, `zengy.gameplay.attributes`, and `zengy.gameplay.effects`. After `app.initialize()`, read the resources with `app.resources.get`. The game ticks the scheduler, interaction system, smart-object world, and effect board itself.
+Plugins are never registered implicitly. Plugin ids are `zengy.gameplay.actions`, `zengy.gameplay.interactions`, `zengy.gameplay.smart_objects`, `zengy.gameplay.attributes`, and `zengy.gameplay.effects`. `EffectsPlugin` inserts `attributes.AttributeSet` when it is missing and binds the board to that set, so the board can be registered before `AttributesPlugin`. After `app.initialize()`, read the resources with `app.resources.get`. The game ticks the scheduler, interaction system, smart-object world, and effect board itself.
 
 ## Actions (`actions`)
 
@@ -111,7 +111,7 @@ An action moves through `pending`, `running`, `completed`, `failed`, and `cancel
 | `submit` | Starts the action unless a dependency, precondition, or conflict blocks it |
 | `submitSequence` | Runs child actions in order |
 | `submitParallel` | Runs child actions together |
-| `depend` / `Spec.depends_on` | Keeps an action pending until the dependency completes |
+| `depend` / `Spec.depends_on` | Keeps a pending or running action waiting until the dependency completes. A running action is parked as pending. |
 | `tick` | Advances running durations |
 | `cancel` | Cancels a pending or running action and its children |
 | `interrupt` | Cancels a running action |
@@ -126,7 +126,7 @@ Conflict policies apply to the same owner and a non-zero `conflict_group`:
 | `.interrupt` | The busy action is cancelled and the new action starts |
 | `.queue` | The new action stays pending until the group is free |
 
-A duration of `0` completes as soon as the action starts. A failed precondition marks the action `failed`.
+A duration of `0` completes as soon as the action starts. A failed precondition marks the action `failed`. Sequence and parallel children use the same conflict policies as submitted actions. A queued child stays pending until its conflict group is free. Once that group is free, the queued action keeps the group while it waits on a dependency. `depend` accepts a pending or running action. A completed, failed, or cancelled action returns `error.InvalidState`. A self-dependency or a dependency cycle also returns `error.InvalidState`. A failed or cancelled dependency fails the child.
 
 ## Interactions (`interactions`)
 
@@ -142,7 +142,7 @@ _ = system.cancel(session);
 
 `discover` returns available offers first, then higher priority, then shorter distance. Unavailable offers stay in the list with a reason: `too_far`, `condition_failed`, `busy`, `unknown`, or `cancelled`.
 
-A condition is evaluated only when `Query.conditions` is present. If an interaction declares a condition and the context is absent, the interaction is unavailable. One actor may run one session at a time.
+A condition is evaluated only when `Query.conditions` is present. If an interaction declares a condition and the context is absent, the interaction is unavailable. One actor may run one session at a time. While that session is running, `discover` and `availability` report `busy`. `register` rejects a second copy of the same id on the same target. `begin` requires `query.actor` to match the actor that starts the session.
 
 ## Smart Objects (`smart_objects`)
 
@@ -159,6 +159,8 @@ The use flow is find, validate, reserve, move, use, and release. `cancelOwner` r
 
 When a slot declares a condition, `find` and `reserve` need a Foundation condition context. Without that context the slot is skipped or `reserve` returns `error.ConditionFailed`.
 
+`World.add` copies the object id, each slot interaction id, and each animation id. Those copies stay valid until the world is deinitialized. Slot conditions stay borrowed and must outlive the world. Capacity `0` is rejected before any reservation resource is defined. A failed `add` removes every resource that call defined.
+
 ## Attributes (`attributes`)
 
 The game defines attribute names and base values. `value` evaluates Foundation modifiers.
@@ -169,11 +171,11 @@ _ = try set.addModifier("speed", .{ .operation = .{ .multiply = 1.5 } });
 const speed = try set.value("speed");
 ```
 
-`setBase`, `base`, `removeModifier`, `removeSource`, and `tick` follow the Foundation modifier rules.
+`setBase`, `base`, `hasModifier`, `removeModifier`, `removeSource`, and `tick` follow the Foundation modifier rules.
 
 ## Effects (`effects`)
 
-An effect applies one modifier to one attribute. `duration_ticks = null` keeps the effect until `remove`. `tick` advances the attribute set and drops expired effects.
+An effect applies one modifier to one attribute. `duration_ticks = null` keeps the effect until `remove`. Each effect remembers the attribute set it changed, and those sets must outlive the board. `bind` records the set used by the plugin. `tick` advances that attribute set and drops expired effects. `tick` with `0` still drops effects whose modifiers were already removed. `clear` removes the live effects of one set. `deinit` removes every live modifier left by the board.
 
 ```zig
 _ = try board.apply(&set, .{

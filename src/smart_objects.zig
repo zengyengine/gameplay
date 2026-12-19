@@ -98,19 +98,32 @@ pub const World = struct {
     }
 
     /// Adds `object` and defines one reservation resource per slot.
+    ///
+    /// Interaction ids and animation ids are copied. Conditions stay borrowed
+    /// and must outlive the world.
     pub fn add(self: *World, object: Object) Error!ObjectHandle {
         if (object.id.len == 0) return error.EmptyId;
         if (object.slots.len == 0) return error.EmptySlots;
+        for (object.slots) |slot| {
+            if (slot.capacity == 0) return error.InvalidCapacity;
+        }
         const id = try self.allocator.dupe(u8, object.id);
         errdefer self.allocator.free(id);
         const slots = try self.allocator.alloc(StoredSlot, object.slots.len);
-        errdefer self.allocator.free(slots);
+        var copied: usize = 0;
+        var defined: usize = 0;
+        errdefer {
+            self.releasePartial(slots[0..copied], defined);
+            self.allocator.free(slots);
+        }
         for (object.slots, 0..) |slot, i| {
-            if (slot.capacity == 0) return error.InvalidCapacity;
+            slots[i] = .{ .spec = try self.copySlot(slot), .resource = 0 };
+            copied += 1;
             const resource = self.next_resource;
             self.next_resource += 1;
             try self.reservations.define(resource, slot.capacity);
-            slots[i] = .{ .spec = slot, .resource = resource };
+            slots[i].resource = resource;
+            defined += 1;
         }
         const handle = try self.allocObject();
         var stored = &self.objects.items[handle.index];
@@ -211,10 +224,41 @@ pub const World = struct {
         return math.add3(stored.origin, slot.spec.position);
     }
 
-    /// Borrowed interaction ids declared by a slot.
+    /// Interaction ids declared by a slot. The slices stay valid until the world is deinitialized.
     pub fn slotInteractions(self: *const World, object: ObjectHandle, slot_index: u32) Error![]const []const u8 {
         const slot = try self.slotConst(object, slot_index);
         return slot.spec.interactions;
+    }
+
+    fn copySlot(self: *World, slot: Slot) Error!Slot {
+        const interactions = try self.allocator.alloc([]const u8, slot.interactions.len);
+        var copied: usize = 0;
+        errdefer {
+            for (interactions[0..copied]) |id| self.allocator.free(id);
+            self.allocator.free(interactions);
+        }
+        for (slot.interactions, 0..) |id, i| {
+            interactions[i] = try self.allocator.dupe(u8, id);
+            copied += 1;
+        }
+        const animation_id = if (slot.animation_id) |id| try self.allocator.dupe(u8, id) else null;
+        var stored = slot;
+        stored.interactions = interactions;
+        stored.animation_id = animation_id;
+        return stored;
+    }
+
+    fn releasePartial(self: *World, slots: []StoredSlot, defined: usize) void {
+        for (slots, 0..) |slot, i| {
+            self.freeSlotSpec(slot.spec);
+            if (i < defined) self.reservations.remove(slot.resource) catch {};
+        }
+    }
+
+    fn freeSlotSpec(self: *World, slot: Slot) void {
+        for (slot.interactions) |id| self.allocator.free(id);
+        self.allocator.free(slot.interactions);
+        if (slot.animation_id) |id| self.allocator.free(id);
     }
 
     fn allocObject(self: *World) Error!ObjectHandle {
@@ -241,6 +285,7 @@ pub const World = struct {
 
     fn freeObject(self: *World, object: *StoredObject) void {
         if (object.id.len != 0) self.allocator.free(object.id);
+        for (object.slots) |slot| self.freeSlotSpec(slot.spec);
         if (object.slots.len != 0) self.allocator.free(object.slots);
         object.* = .{};
     }
@@ -268,4 +313,40 @@ test "sofa slots can be found, reserved, and released" {
     const held = try world.reserve(sofa, 0, 3, null, null);
     try std.testing.expectEqual(@as(usize, 1), world.cancelOwner(3));
     try std.testing.expect(!world.reservations.isValid(held));
+}
+
+test "slot ids are copied and a failed add leaves no reservation" {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+
+    var sit = [_]u8{ 's', 'i', 't' };
+    var animation = [_]u8{ 's', 'i', 't', '_', 'd', 'o', 'w', 'n' };
+    const interactions = [_][]const u8{sit[0..]};
+    const sofa = try world.add(.{
+        .id = "sofa",
+        .slots = &.{
+            .{ .position = .{ 0, 0, 0 }, .interactions = &interactions, .animation_id = animation[0..] },
+        },
+    });
+    sit[0] = 'X';
+    animation[0] = 'X';
+    const stored = try world.slotInteractions(sofa, 0);
+    try std.testing.expectEqualStrings("sit", stored[0]);
+    const found = world.find(.{ 0, 0, 0 }, 2, null).?;
+    try std.testing.expectEqualStrings("sit_down", found.animation_id.?);
+
+    try std.testing.expectError(error.InvalidCapacity, world.add(.{
+        .id = "broken",
+        .slots = &.{
+            .{ .position = .{ 1, 0, 0 }, .capacity = 1 },
+            .{ .position = .{ 2, 0, 0 }, .capacity = 0 },
+        },
+    }));
+    try std.testing.expectEqual(@as(u32, 1), world.reservations.capacity(1));
+    try std.testing.expectEqual(@as(u32, 0), world.reservations.capacity(2));
+    const chair = try world.add(.{
+        .id = "chair",
+        .slots = &.{.{ .position = .{ 3, 0, 0 } }},
+    });
+    try std.testing.expectEqual(SlotState.free, try world.slotState(chair, 0));
 }

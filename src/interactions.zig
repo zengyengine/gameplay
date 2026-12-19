@@ -61,6 +61,8 @@ pub const Candidate = struct {
 pub const Error = error{
     EmptyId,
     UnknownInteraction,
+    DuplicateInteraction,
+    InvalidQuery,
     Unavailable,
     Busy,
     OutOfMemory,
@@ -103,8 +105,10 @@ pub const System = struct {
     }
 
     /// Registers `interaction` on `target`. The id is copied. The condition is borrowed.
+    /// The same id cannot be registered twice on one target.
     pub fn register(self: *System, target: u64, interaction: Interaction) Error!void {
         if (interaction.id.len == 0) return error.EmptyId;
+        if (self.findOffer(target, interaction.id) != null) return error.DuplicateInteraction;
         const id = try self.allocator.dupe(u8, interaction.id);
         errdefer self.allocator.free(id);
         var stored = interaction;
@@ -137,7 +141,9 @@ pub const System = struct {
     }
 
     /// Starts an interaction when it is available. One actor may run one session.
+    /// `query.actor` must match `actor`.
     pub fn begin(self: *System, actor: u64, target: u64, id: []const u8, query: Query) Error!Handle {
+        if (query.actor != actor) return error.InvalidQuery;
         if (self.activeSession(actor) != null) return error.Busy;
         const offer = self.findOffer(target, id) orelse return error.UnknownInteraction;
         const reason = self.reasonFor(query, offer);
@@ -157,7 +163,6 @@ pub const System = struct {
     /// Reports why `id` on `target` is unavailable, or `.available`.
     pub fn availability(self: *const System, target: u64, id: []const u8, query: Query) Reason {
         const offer = self.findOffer(target, id) orelse return .unknown;
-        if (self.activeSession(query.actor) != null) return .busy;
         return self.reasonFor(query, offer);
     }
 
@@ -198,7 +203,7 @@ pub const System = struct {
     }
 
     fn reasonFor(self: *const System, query: Query, offer: Offer) Reason {
-        _ = self;
+        if (self.activeSession(query.actor) != null) return .busy;
         const distance = query.distance(query.context, offer.target) orelse return .too_far;
         if (!(distance <= offer.interaction.max_distance)) return .too_far;
         if (offer.interaction.condition) |condition| {
@@ -290,7 +295,8 @@ test "discover, priority, distance, progress, and cancel" {
     const far_query = Query{ .actor = 8, .distance = fixedDistance, .context = &far };
     try std.testing.expectEqual(Reason.too_far, system.availability(2, "sit", far_query));
 
-    const sit = try system.begin(8, 2, "sit", query);
+    const sit_query = Query{ .actor = 8, .distance = fixedDistance, .context = &near };
+    const sit = try system.begin(8, 2, "sit", sit_query);
     system.tick(2);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), system.progress(sit).?, 1e-5);
     try std.testing.expect(system.cancel(sit));
@@ -315,4 +321,36 @@ test "conditions are optional and fail closed when the context is absent" {
         .conditions = &context,
     };
     try std.testing.expectEqual(Reason.condition_failed, system.availability(1, "locked", with_context));
+}
+
+test "discover reports busy while the actor already has a session" {
+    var system = System.init(std.testing.allocator);
+    defer system.deinit();
+    try system.register(2, .{ .id = "sit", .duration_ticks = 4 });
+
+    var near = DistanceState{ .distance = 1 };
+    const query = Query{ .actor = 8, .distance = fixedDistance, .context = &near };
+    const sit = try system.begin(8, 2, "sit", query);
+    try std.testing.expectEqual(Status.running, system.status(sit).?);
+    try std.testing.expectEqual(Reason.busy, system.availability(2, "sit", query));
+
+    const found = try system.discover(std.testing.allocator, query);
+    defer std.testing.allocator.free(found);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqual(Reason.busy, found[0].reason);
+    try std.testing.expectError(error.Busy, system.begin(8, 2, "sit", query));
+}
+
+test "duplicate registration and mismatched query actor are rejected" {
+    var system = System.init(std.testing.allocator);
+    defer system.deinit();
+    try system.register(1, .{ .id = "open", .duration_ticks = 2 });
+    try std.testing.expectError(error.DuplicateInteraction, system.register(1, .{ .id = "open" }));
+
+    var near = DistanceState{ .distance = 1 };
+    const query = Query{ .actor = 4, .distance = fixedDistance, .context = &near };
+    const other = Query{ .actor = 9, .distance = fixedDistance, .context = &near };
+    try std.testing.expectError(error.InvalidQuery, system.begin(4, 1, "open", other));
+    const session = try system.begin(4, 1, "open", query);
+    try std.testing.expectEqual(Status.running, system.status(session).?);
 }

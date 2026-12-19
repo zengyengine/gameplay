@@ -75,6 +75,12 @@ pub const AttributeSet = struct {
         return entry.value.add(spec);
     }
 
+    /// True when `handle` still refers to a live modifier on `id`.
+    pub fn hasModifier(self: *const AttributeSet, id: []const u8, handle: modifiers.Handle) Error!bool {
+        const entry = self.entryConst(id) orelse return error.UnknownAttribute;
+        return entry.value.isValid(handle);
+    }
+
     /// Removes a modifier handle from `id`.
     pub fn removeModifier(self: *AttributeSet, id: []const u8, handle: modifiers.Handle) Error!bool {
         const entry = self.entryMut(id) orelse return error.UnknownAttribute;
@@ -125,4 +131,8 @@ test "game-defined attributes evaluate foundation modifiers" {
     try std.testing.expectEqual(@as(f32, 100), try attributes.value("health"));
     try attributes.setBase("health", 80);
     try std.testing.expectEqual(@as(f32, 80), try attributes.base("health"));
+    const boost = try attributes.addModifier("health", .{ .operation = .{ .add = 5 } });
+    try std.testing.expect(try attributes.hasModifier("health", boost));
+    try std.testing.expect(try attributes.removeModifier("health", boost));
+    try std.testing.expect(!try attributes.hasModifier("health", boost));
 }
