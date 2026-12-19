@@ -20,11 +20,11 @@ Status: version (`0.1.0`). Tested with Zig `0.17.1` and the Zengy revision pinne
 ## Install
 
 ```sh
-zig fetch --save=zengy_foundation git+https://github.com/zengyengine/foundation#82c627b8776cf5492b0d5d5f3f9133c78311d11d
-zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#e9a037b0f46a1977edae991dafd4955f6e4e5609
+zig fetch --save=zengy_foundation git+https://github.com/zengyengine/foundation#3883f5566d9a06cc711a75c8caa65dfcd4c51d8d
+zig fetch --save=zengy_gameplay git+https://github.com/zengyengine/gameplay#4b9cb05f59d115ce4c62b9fb1440d3bd3f463209
 ```
 
-Those revisions are the Gameplay 0.1 commits. Pin a later commit explicitly when you adopt one. `build.zig.zon` of this package pins Foundation and pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules still needs Foundation, and does not need the Zengy dependency.
+Those revisions are the Gameplay 0.1 bug-fix commits. The Foundation revision includes `reservations.Table.remove` and `modifiers.Value.isValid`. Pin a later commit explicitly when you adopt one. `build.zig.zon` of this package pins Foundation and pins Zengy for plugin tests and the windowed example. A consumer that only imports the algorithm modules still needs Foundation, and does not need the Zengy dependency.
 
 `build.zig` of your project:
 
