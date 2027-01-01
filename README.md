@@ -2,7 +2,7 @@
 
 Gameplay modules for [Zengy](https://github.com/zengyengine/zengy): actions, interactions, smart objects, attributes, and effects.
 
-The algorithm modules depend on [Foundation](https://github.com/zengyengine/foundation) and can run without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.4. Gameplay does not require Visual, Character, or Navigation.
+The algorithm modules depend on [Foundation](https://github.com/zengyengine/foundation) and can run without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.5. Gameplay does not require Visual, Character, or Navigation.
 
 | Module | Import | Needs | What it gives you |
 | --- | --- | --- | --- |
@@ -210,7 +210,7 @@ The NPC example places one character and several NPCs around a sofa. They locate
 The windowed example needs SDL3, the desktop Zengy profile, and wgpu-native:
 
 ```sh
-zig build run-example-npc-visual -Dwgpu-root=/absolute/path/to/.deps/wgpu-native
+zig build run-example-npc-visual -Dwgpu-root=/absolute/path/to/.deps/wgpu-native -Dwith-zengy=true
 ```
 
 Escape or the close button ends the window. `ZENGY_EXAMPLE_FRAMES=12` exits after 12 frames.
@@ -219,10 +219,10 @@ Escape or the close button ends the window. `ZENGY_EXAMPLE_FRAMES=12` exits afte
 
 ```sh
 zig build test --summary all
-zig build test-plugin
+zig build test-plugin -Dwith-zengy=true
 ```
 
-`zig build test` runs the unit tests, the integration test, and the headless examples. Plugin tests run when the Zengy dependency resolves.
+`zig build test` runs the unit tests, the integration test, and the headless examples. The Zengy plugin and visual examples are opt-in with `-Dwith-zengy=true`; plain module imports and headless tests do not resolve the SDK.
 
 ## Limits and notes
 

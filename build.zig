@@ -12,6 +12,7 @@ const module_names = [_][]const u8{
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const with_zengy = b.option(bool, "with-zengy", "Build optional Zengy plugins and visual examples") orelse false;
     const foundation_dep = b.dependency("zengy_foundation", .{ .target = target, .optimize = optimize });
 
     inline for (module_names) |name| {
@@ -61,20 +62,22 @@ pub fn build(b: *std.Build) void {
     const integration_tests = b.addTest(.{ .root_module = integration });
     test_step.dependOn(&b.addRunArtifact(integration_tests).step);
 
-    if (b.lazyDependency("zengy", .{ .target = target, .optimize = optimize, .@"sdk-only" = true })) |sdk| {
-        const plugin = b.addModule("gameplay_plugin", .{
-            .root_source_file = b.path("src/plugin.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        plugin.addImport("engine", sdk.module("engine"));
-        inline for (.{ "actions", "interactions", "smart_objects", "attributes", "effects" }) |name| {
-            plugin.addImport(name, b.modules.get(name).?);
+    if (with_zengy) {
+        if (b.lazyDependency("zengy", .{ .target = target, .optimize = optimize, .@"sdk-only" = true })) |sdk| {
+            const plugin = b.addModule("gameplay_plugin", .{
+                .root_source_file = b.path("src/plugin.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            plugin.addImport("engine", sdk.module("engine"));
+            inline for (.{ "actions", "interactions", "smart_objects", "attributes", "effects" }) |name| {
+                plugin.addImport(name, b.modules.get(name).?);
+            }
+            const plugin_tests = b.addTest(.{ .root_module = plugin });
+            const plugin_step = b.step("test-plugin", "Run optional Zengy plugin tests");
+            plugin_step.dependOn(&b.addRunArtifact(plugin_tests).step);
+            test_step.dependOn(plugin_step);
         }
-        const plugin_tests = b.addTest(.{ .root_module = plugin });
-        const plugin_step = b.step("test-plugin", "Run optional Zengy plugin tests");
-        plugin_step.dependOn(&b.addRunArtifact(plugin_tests).step);
-        test_step.dependOn(plugin_step);
     }
 
     const module_examples = [_]struct { name: []const u8, path: []const u8, imports: []const []const u8 }{
@@ -108,7 +111,9 @@ pub fn build(b: *std.Build) void {
     const run_example = b.step("run-example", "Run the headless Gameplay examples");
     run_example.dependOn(run_examples);
 
-    addVisualExamples(b, target, optimize);
+    if (with_zengy) {
+        addVisualExamples(b, target, optimize);
+    }
 }
 
 fn addVisualExamples(

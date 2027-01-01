@@ -9,8 +9,8 @@
             .hash = "zengy_foundation-0.1.0-xLOiURTPAQDSdtI81fJ_gbJdf_EuZQRy90KT8PP1kwu9",
         },
         .zengy = .{
-            .url = "git+https://github.com/zengyengine/zengy#96b12eaa68ffe1202f154b8e3ca28a76a551c641",
-            .hash = "zengy-0.4.0-QXZEGoUCngMq_Ik-HInd5zFRkC29fElmFWX0o_pdNdo7",
+            .url = "git+https://github.com/zengyengine/zengy#29c70e73074f162c2d568175c753f7725cd018e2",
+            .hash = "zengy-0.5.0-QXZEGklovAMPEk5ECGhG-4365rQIIQg5ttc5XI-1ZyKo",
             .lazy = true,
         },
     },
