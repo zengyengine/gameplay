@@ -2,7 +2,7 @@
 
 Gameplay modules for [Zengy](https://github.com/zengyengine/zengy): actions, interactions, smart objects, attributes, and effects.
 
-The algorithm modules depend on [Foundation](https://github.com/zengyengine/foundation) and can run without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.4. Gameplay does not require Visual, Character, or Navigation.
+The algorithm modules depend on [Foundation](https://github.com/zengyengine/foundation) and can run without starting a Zengy `App`. Optional plugins live in `gameplay_plugin` and target Zengy 0.5. Gameplay does not require Visual, Character, or Navigation.
 
 | Module | Import | Needs | What it gives you |
 | --- | --- | --- | --- |
@@ -222,7 +222,7 @@ zig build test --summary all
 zig build test-plugin
 ```
 
-`zig build test` runs the unit tests, the integration test, and the headless examples. Plugin tests run when the Zengy dependency resolves.
+`zig build test` runs the unit tests, the integration test, and the headless examples. The Zengy plugin and visual examples are opt-in with `-Dwith-zengy=true`; plain module imports and headless tests do not resolve the SDK.
 
 ## Limits and notes
 
